@@ -1,0 +1,86 @@
+name: Publish Python
+
+# Builds a Python project with poetry and publishes it to PyPI through trusted publishing. Call it from a workflow
+# triggered by a version tag.
+#
+# Tag formats:
+#   <project>-v<version>   a repository holding several projects; <project> is the project directory
+#   v<version>             a repository holding one project at its root
+# The version must match the project's pyproject.toml ([project] version, or [tool.poetry] version).
+#
+# The caller job must grant `id-token: write`. On PyPI, register the CALLING repository, its calling workflow file and
+# the environment named below as the trusted publisher of each project; no token is stored.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub environment that PyPI's trusted publisher is registered for
+        type: string
+        default: pypi
+      python-version:
+        description: Python version used to build
+        type: string
+        default: "3.11"
+
+jobs:
+  build:
+    name: Build distribution
+    runs-on: ubuntu-latest
+    outputs:
+      project: ${{ steps.tag.outputs.project }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Install Poetry
+        run: pipx install poetry
+      - name: Resolve the project and version from the tag
+        id: tag
+        run: |
+          tag="$GITHUB_REF_NAME"
+          case "$tag" in
+            v[0-9]*) project="."; tag_version="${tag#v}" ;;
+            *-v[0-9]*) project="${tag%-v*}"; tag_version="${tag##*-v}" ;;
+            *) echo "Tag $tag is neither v<version> nor <project>-v<version>" >&2; exit 1 ;;
+          esac
+          if [ ! -f "$project/pyproject.toml" ]; then
+            echo "Tag $tag does not name a project directory ($project)" >&2
+            exit 1
+          fi
+          project_version="$(python -c '
+          import sys, tomllib
+          data = tomllib.load(open(sys.argv[1], "rb"))
+          print(data.get("project", {}).get("version") or data["tool"]["poetry"]["version"])
+          ' "$project/pyproject.toml")"
+          if [ "$tag_version" != "$project_version" ]; then
+            echo "Tag $tag does not match $project/pyproject.toml version $project_version" >&2
+            exit 1
+          fi
+          echo "project=$project" >> "$GITHUB_OUTPUT"
+      - name: Build sdist and wheel
+        working-directory: ${{ steps.tag.outputs.project }}
+        run: poetry build
+      - name: Check distribution metadata
+        working-directory: ${{ steps.tag.outputs.project }}
+        run: pipx run twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: ${{ steps.tag.outputs.project }}/dist/
+
+  publish:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
