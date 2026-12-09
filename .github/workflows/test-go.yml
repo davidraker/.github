@@ -1,0 +1,62 @@
+name: Test Go
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Module directory, relative to the repository root
+        type: string
+        default: "."
+      go-version-file:
+        description: go.mod used to choose the Go version, relative to the working directory
+        type: string
+        default: go.mod
+      sibling-repositories:
+        description: >-
+          Space-separated owner/repo names cloned next to this repository, for `replace ../name` directives in go.mod.
+          Public repositories only.
+        type: string
+        default: ""
+      checkout-ref:
+        description: Ref to check out; empty uses the triggering ref
+        type: string
+        default: ""
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  run-tests:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.checkout-ref }}
+          path: ${{ github.event.repository.name }}
+
+      - name: Clone sibling repositories
+        if: ${{ inputs.sibling-repositories != '' }}
+        run: |
+          for repo in ${{ inputs.sibling-repositories }}; do
+            git clone --depth 1 "https://github.com/$repo.git" "${repo##*/}"
+          done
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ github.event.repository.name }}/${{ inputs.working-directory }}/${{ inputs.go-version-file }}
+          cache-dependency-path: ${{ github.event.repository.name }}/${{ inputs.working-directory }}/go.sum
+
+      - name: Vet
+        working-directory: ${{ github.event.repository.name }}/${{ inputs.working-directory }}
+        run: go vet ./...
+
+      - name: Build
+        working-directory: ${{ github.event.repository.name }}/${{ inputs.working-directory }}
+        run: go build ./...
+
+      - name: Test
+        working-directory: ${{ github.event.repository.name }}/${{ inputs.working-directory }}
+        run: go test ./...
